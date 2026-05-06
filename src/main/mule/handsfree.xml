@@ -125,6 +125,7 @@ output application/json
     </flow>
     <flow name="post:\handsfree:application\json:handsfree-config">
 		<set-variable value="#[payload]" doc:name="Set Variable" doc:id="9eeec169-cd7b-490d-8206-503550354c30" variableName="ogpayload"/>
+		<logger level="INFO" doc:name="Logger" doc:id="bc9e1160-f08f-4a3f-994c-63302b142ca8" message="#[payload]"/>
 		<flow-ref doc:name="Flow Reference" doc:id="1c7d18c5-35fd-4bfd-bbd1-ecc3939f11f5" name="workorder-process-flow" />
     </flow>
 </mule>
