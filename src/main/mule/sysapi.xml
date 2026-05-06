@@ -1,0 +1,295 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<mule xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:salesforce="http://www.mulesoft.org/schema/mule/salesforce"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/salesforce http://www.mulesoft.org/schema/mule/salesforce/current/mule-salesforce.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- Salesforce Config -->
+    <salesforce:sfdc-config name="Salesforce_Config">
+        <salesforce:basic-connection 
+            username="araveetisravyareddy.6cf177b9a882@agentforce.com"
+            password="Sahadeva@2004"
+            token="mtPXhXlJ8jswUNe3rbh4VKwl"
+            url="https://login.salesforce.com/services/Soap/u/64.0"/>
+    </salesforce:sfdc-config>
+
+
+    <!-- MAIN FLOW -->
+    <flow name="workorder-process-flow" doc:id="df5d44fb-5d23-45ba-8ece-2607a9ebe572">
+
+        <!-- STEP 1: GET WORKORDER -->
+        <salesforce:query config-ref="Salesforce_Config" target="workorder">
+            <salesforce:salesforce-query><![CDATA[SELECT Id, AccountId, WorkOrderNumber, Number_Of_Assets__c, WorkTypeId,Customer_Reference_Number__c,Purchase_Order_No__c
+FROM WorkOrder
+WHERE Purchase_Order_No__c = :po
+AND Customer_Reference_Number__c = :wt]]></salesforce:salesforce-query>
+
+            <salesforce:parameters><![CDATA[#[{
+                po: "'" ++ attributes.queryParams.Purchasenum ++ "'",
+                wt:  "'" ++ attributes.queryParams.workticketnum ++ "'"
+            }]]]></salesforce:parameters>
+			<salesforce:headers />
+        </salesforce:query>
+
+
+        <!-- STEP 2: GET SERVICE APPOINTMENT -->
+        <salesforce:query config-ref="Salesforce_Config" target="serviceappointment">
+            <salesforce:salesforce-query><![CDATA[
+                SELECT Id, ParentRecordId
+                FROM ServiceAppointment
+                WHERE ParentRecordId = :woId
+            ]]></salesforce:salesforce-query>
+
+            <salesforce:parameters><![CDATA[#[{
+                woId: "'" ++ vars.workorder[0].Id ++ "'"
+            }]]]></salesforce:parameters>
+        </salesforce:query>
+
+
+        <!-- STEP 3: CHECK EXISTING ACCOUNT -->
+        <salesforce:query config-ref="Salesforce_Config" target="existingAccount">
+            <salesforce:salesforce-query><![CDATA[
+                SELECT Id
+                FROM Account
+                WHERE Name = :nameParam
+                AND ShippingPostalCode = :zipParam
+                LIMIT 1
+            ]]></salesforce:salesforce-query>
+
+            <salesforce:parameters><![CDATA[#[{
+	nameParam: "'" ++ vars.ogpayload.customerName ++ "'",
+                zipParam: "'" ++ vars.ogpayload.ShippingPostalCode as String ++ "'"
+            }]]]></salesforce:parameters>
+        </salesforce:query>
+
+
+        <!-- STEP 4: DECIDE ACCOUNT -->
+        <choice>
+
+            <!-- CASE 1: CREATE ACCOUNT -->
+            <when expression="#[isEmpty(vars.workorder[0].AccountId) and isEmpty(vars.existingAccount)]">
+
+                <salesforce:create config-ref="Salesforce_Config"
+                                   type="Account"
+                                   target="createdAccount">
+
+                    <salesforce:records><![CDATA[#[[{ 
+	Name: vars.ogpayload.customerName,
+                        ShippingStreet: vars.ogpayload.ShippingStreet,
+                        ShippingCity: vars.ogpayload.ShippingCity,
+                        ShippingState: vars.ogpayload.ShippingState,
+                        ShippingPostalCode: vars.ogpayload.ShippingPostalCode as String,
+                        ShippingCountry: vars.ogpayload.ShippingCountry
+                    }]]]]></salesforce:records>
+
+                </salesforce:create>
+
+                <set-variable variableName="AccountId"
+                              value="#[vars.createdAccount[0].id]"/>
+				<salesforce:update doc:name="Update" doc:id="ea19ace4-c724-45b4-97ec-2bb23b7eda00" config-ref="Salesforce_Config" type="WorkOrder">
+					<salesforce:records ><![CDATA[#[[{
+    Id: vars.workorder[0].Id,
+    AccountId: vars.AccountId
+    
+    }]]]]></salesforce:records>
+				</salesforce:update>
+
+            </when>
+
+
+            <!-- CASE 2: ACCOUNT EXISTS -->
+            <when expression="#[!isEmpty(vars.existingAccount)]">
+
+                <set-variable variableName="AccountId"
+                              value="#[vars.existingAccount[0].Id]"/>
+				<salesforce:update doc:name="Update" doc:id="b58d4524-ee0c-4208-b317-8ca5dad881c1" config-ref="Salesforce_Config" type="WorkOrder">
+					<salesforce:records ><![CDATA[#[[{
+	
+    Id: vars.workorder[0].Id,
+    AccountId: vars.AccountId
+}]]]]></salesforce:records>
+				</salesforce:update>
+
+            </when>
+
+
+            <!-- CASE 3: ALREADY LINKED -->
+            <otherwise>
+
+                <set-variable variableName="AccountId"
+                              value="#[vars.workorder[0].AccountId]"/>
+
+            </otherwise>
+
+        </choice>
+
+
+        <!-- STEP 5: UPDATE WORKORDER WITH ACCOUNT -->
+        <salesforce:update config-ref="Salesforce_Config"
+                           type="WorkOrder">
+
+            <salesforce:records><![CDATA[#[[{
+                Id: vars.workorder[0].Id,
+                AccountId: vars.AccountId,
+                WorkOrder_Location__c: vars.AccountId
+            }]]]]></salesforce:records>
+
+        </salesforce:update>
+
+
+        <!-- STEP 6: UPDATE SERVICE APPOINTMENT -->
+        <salesforce:update config-ref="Salesforce_Config"
+                           type="ServiceAppointment">
+
+            <salesforce:records><![CDATA[#[[{
+                Id: vars.serviceappointment[0].Id,
+                ServiceAppointment_Location__c: vars.AccountId
+            }]]]]></salesforce:records>
+
+        </salesforce:update>
+
+
+        <!-- FINAL RESPONSE -->
+        <ee:transform>
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    workOrderId: vars.workorder[0].Id,
+    serviceAppointmentId: vars.serviceappointment[0].Id,
+    accountId: vars.AccountId,
+    message: "Process Completed Successfully"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+		<ee:transform doc:name="Transform Message" doc:id="113ed83d-71fa-4b9d-9d84-b8fa66507933" >
+			<ee:message >
+			</ee:message>
+			<ee:variables >
+				<ee:set-variable variableName="workorderlineitem" ><![CDATA[%dw 2.0
+output application/java
+var count = vars.workorder[0].Number_Of_Assets__c default 1
+---
+(1 to count) map (item) -> {
+    WorkOrderId: vars.workorder[0].Id,
+    Purchase_Order_No__c: vars.workorder[0].Purchase_Order_No__c,
+    Customer_Reference_Number__c: vars.workorder[0].Customer_Reference_Number__c
+}]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<salesforce:create type="WorkOrderLineItem" doc:name="Create" doc:id="e3a80089-e158-42ca-a220-29075a2cfc0b" config-ref="Salesforce_Config" target="createdlineitem">
+				<salesforce:records><![CDATA[#[vars.workorderlineitem]]]></salesforce:records>
+		</salesforce:create>
+		<choice doc:name="Choice" doc:id="7bd53bf3-f2ef-44d2-954c-a618d3424a31" >
+			<when expression='#[(vars.workorder[0].Number_Of_Assets__c as Number)&#10;==&#10;sizeOf(vars.ogpayload.installerInstructions.vehicleLabel splitBy ",")]'>
+				<ee:transform doc:name="Transform Message" doc:id="d8bf7fd0-06f8-49fd-a923-d89be2edbcc7">
+					<ee:message>
+					</ee:message>
+					<ee:variables >
+						<ee:set-variable variableName="assest" ><![CDATA[%dw 2.0
+output application/java
+---
+(vars.ogpayload.installerInstructions.vehicleLabel splitBy ",")
+map (v, index) -> {
+    Name: v,
+    AccountId: vars.AccountId,
+    SerialNumber: v ++ "-" ++ (index as String)
+}]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+				<salesforce:create doc:name="Create" doc:id="b9252a4f-c1fb-49ff-9e2d-7cba48790589" config-ref="Salesforce_Config" type="Asset" target="createdassert">
+					<salesforce:records ><![CDATA[#[vars.assest]]]></salesforce:records>
+				</salesforce:create>
+			</when>
+			<otherwise >
+				<ee:transform doc:name="Transform Message" doc:id="68cfd08e-a747-40f6-914a-15e6d4bf3551" >
+					<ee:message >
+						<ee:set-payload ><![CDATA[" Going to next step"]]></ee:set-payload>
+					</ee:message>
+				</ee:transform>
+			</otherwise>
+		</choice>
+		<salesforce:update type="WorkOrderLineItem" doc:name="Update" doc:id="4cac1980-7d13-4b4e-b94c-9b07f40bb198" config-ref="Salesforce_Config">
+			<salesforce:records ><![CDATA[#[%dw 2.0
+output application/java
+---
+(vars.createdlineitem.items default [])
+map (li, index) -> {
+    Id: li.id,
+    AssetId: (vars.createdassert.items default [])[index].id
+}]]]></salesforce:records>
+		</salesforce:update>
+		<salesforce:query doc:name="Query" doc:id="8a7beaba-4c92-41db-9841-fd7242f93dde" config-ref="Salesforce_Config" target="product2">
+			<salesforce:salesforce-query ><![CDATA[SELECT ExternalId, Id, Name
+FROM Product2]]></salesforce:salesforce-query>
+			<salesforce:headers />
+		</salesforce:query>
+		<ee:transform doc:name="Transform Message" doc:id="8b29ed60-a1a1-48e0-8518-c5b1dcff79c2">
+					<ee:message>
+					</ee:message>
+					<ee:variables>
+						<ee:set-variable variableName="productrequired"><![CDATA[%dw 2.0
+output application/java
+
+var woli = vars.createdlineitem.items default []
+var products = (vars.product2 default []) filter ($.ExternalId != null)
+var items = vars.ogpayload.Items default []
+
+// 🔹 Separate items
+var mileageItems = items filter ($.material == "Mileage")
+var otherItems   = items filter ($.material != "Mileage")
+
+// 🔹 Get first WOLI safely
+var firstWoliId = if (sizeOf(woli) > 0) woli[0].id else null
+
+---
+flatten([
+
+    // ✅ MILEAGE → ALL mileage items but ONLY FIRST WOLI
+    if (sizeOf(mileageItems) > 0 and firstWoliId != null)
+        mileageItems map (item) -> do {
+            var product = (products filter ($.ExternalId == item.material))[0] default null
+            ---
+            if (product != null)
+                {
+                    ParentRecordId__c: firstWoliId,
+                    Product2ID__c: product.Id,
+                    Quantity_Required__c: item.Quantity default 0,
+                    Product_Unit_Price__c: item.unitPrice default 0
+                }
+            else null
+        }
+    else [],
+
+    // ✅ OTHER ITEMS → ALL WOLIs
+    otherItems flatMap (item) -> do {
+        var product = (products filter ($.ExternalId == item.material))[0] default null
+        ---
+        if (product != null)
+            woli map (w) -> {
+                ParentRecordId__c: w.id,
+                Product2ID__c: product.Id,
+                Quantity_Required__c: item.Quantity default 0,
+                Product_Unit_Price__c: item.unitPrice default 0
+            }
+        else []
+    }
+
+])
+filter ($ != null)]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+		<salesforce:create doc:name="Create" doc:id="2b952be1-0f64-4438-9519-9edab8671fa3" config-ref="Salesforce_Config" type="Product_Required__c">
+					<salesforce:records><![CDATA[#[vars.productrequired]]]></salesforce:records>
+				</salesforce:create>
+
+    </flow>
+
+</mule>
